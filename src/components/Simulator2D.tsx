@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n/client";
 import { downloadDataUrl, fileToDataUrl, loadImage } from "@/lib/store";
 import { compositeInkBox, type Placement } from "@/lib/inkComposite";
+import { buildSkinProbe, drawWarped, limbProfile, scaleProfile, type SkinProbe } from "@/lib/bodyWarp";
 import { INK_COLORS, applyFills, prepareInk, type Fill } from "@/lib/inkPrep";
 import { LetteringPanel } from "./LetteringPanel";
 import { InkSwatches } from "./InkSwatches";
@@ -33,6 +34,8 @@ export function Simulator2D() {
   const stage = useRef<HTMLDivElement>(null);
   const photoCv = useRef<HTMLCanvasElement>(null);
   const designCv = useRef<HTMLCanvasElement>(null);
+  const warpCv = useRef<HTMLCanvasElement>(null);
+  const probeRef = useRef<SkinProbe | null>(null);
   const resultCv = useRef<HTMLCanvasElement>(null);
 
   const [photo, setPhoto] = useState<Photo | null>(null);
@@ -42,7 +45,7 @@ export function Simulator2D() {
   const [paint, setPaint] = useState<"whole" | "parts">("whole");
   const [fillColor, setFillColor] = useState<string>(INK_COLORS[2]);
   const [lettering, setLettering] = useState(false);
-  const [look, setLook] = useState({ strength: 0.7, sharp: 0.75, depth: 0.45, bend: 0.45, axis: "v" as "v" | "h" });
+  const [look, setLook] = useState({ strength: 0.7, sharp: 0.75, depth: 0.45, bend: 1, axis: "v" as "v" | "h" });
   // preview ink (light enough to move at 60 fps); the result is rebuilt at full resolution
   const design = useMemo(() => (designImg ? applyFills(prepareInk(designImg, color, 2048), fills) : null), [designImg, color, fills]);
   const [designId, setDesignId] = useState("tribal");
@@ -96,8 +99,8 @@ export function Simulator2D() {
     const cv = designCv.current; if (!cv || !design) return;
     cv.width = design.width; cv.height = design.height;
     const g = cv.getContext("2d")!; g.clearRect(0, 0, cv.width, cv.height);
-    g.drawImage(cylWrap(design, look.bend, look.axis), 0, 0);
-  }, [design, fit.w > 0, look.bend, look.axis]); // eslint-disable-line react-hooks/exhaustive-deps
+    g.drawImage(design, 0, 0);
+  }, [design, fit.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // fit the photo into the stage
   useEffect(() => {
@@ -116,6 +119,41 @@ export function Simulator2D() {
   const longPx = photo ? pose.sizeCm * photo.pxPerCm : 0;     // design's longest side in natural px
   const dW = design ? (longPx * design.width) / Math.max(design.width, design.height) : 0;
   const dH = design ? (longPx * design.height) / Math.max(design.width, design.height) : 0;
+
+  // read the body's skin around the design (rebuilt shortly after the design stops moving)
+  const [probeTick, setProbeTick] = useState(0);
+  useEffect(() => {
+    if (!photo || !design) return;
+    const id = setTimeout(() => {
+      const half = Math.hypot(dW, dH) / 2;
+      probeRef.current = buildSkinProbe(photo.img, photo.w, photo.h, { x: pose.x - half, y: pose.y - half, x1: pose.x + half, y1: pose.y + half });
+      setProbeTick((n) => n + 1);
+    }, 180);
+    return () => clearTimeout(id);
+  }, [photo, design, Math.round(pose.x / 40), Math.round(pose.y / 40), Math.round(dW / 40)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the editor shows the design already wrapped onto the body, exactly as the result will be
+  const previewSrc = useMemo(() => {
+    if (!design) return null;
+    const k = Math.min(1, 900 / Math.max(design.width, design.height));
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(design.width * k)); c.height = Math.max(1, Math.round(design.height * k));
+    c.getContext("2d")!.drawImage(design, 0, 0, c.width, c.height);
+    return c;
+  }, [design]);
+  useEffect(() => {
+    const cv = warpCv.current; if (!cv || !photo || !previewSrc || !fit.w) return;
+    const raf = requestAnimationFrame(() => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const W = Math.round(fit.w * dpr), H = Math.round(fit.h * dpr);
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      const g = cv.getContext("2d")!; g.clearRect(0, 0, W, H);
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+      const sc = (fit.w / photo.w) * dpr, rot = (pose.rot * Math.PI) / 180;
+      const prof = scaleProfile(limbProfile(probeRef.current, pose, dW, dH, rot, look.axis), sc);
+      drawWarped(g, previewSrc, { x: pose.x * sc, y: pose.y * sc }, dW * sc, dH * sc, rot, look.axis, prof, look.bend, "preview");
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [photo, previewSrc, fit.w, fit.h, pose, dW, dH, look.axis, look.bend, probeTick]);
 
   /* ---------- gestures (edit) ---------- */
   const ptrs = useRef(new Map<number, { x: number; y: number }>());
@@ -250,7 +288,18 @@ export function Simulator2D() {
       // Exactly where and how it was placed in the editor: same centre, size and angle, no automatic
       // bending or masking (those guessed the limb from the photo and could twist or cut the design).
       const ink2 = applyFills(prepareInk(designImg!, color, mobile ? 2600 : 4096), fills);
-      const box = placeFlat(ic, cylWrap(ink2, look.bend, look.axis), P, w, h, rot, (1 - look.sharp) * 1.1);
+      if (!probeRef.current) { const half = Math.hypot(dW, dH) / 2; probeRef.current = buildSkinProbe(photo.img, photo.w, photo.h, { x: pose.x - half, y: pose.y - half, x1: pose.x + half, y1: pose.y + half }); }
+      const prof = scaleProfile(limbProfile(probeRef.current, pose, dW, dH, rot, look.axis), k);
+      ic.imageSmoothingEnabled = true; ic.imageSmoothingQuality = "high";
+      const raw = drawWarped(ic, ink2, P, w, h, rot, look.axis, prof, look.bend, "final");
+      const box = { x: Math.max(0, raw.x), y: Math.max(0, raw.y), x1: Math.min(ink.width, raw.x1), y1: Math.min(ink.height, raw.y1) };
+      // needles spread ink a hair into the skin
+      const blurPx = (1 - look.sharp) * 1.1;
+      if (blurPx > 0.05 && box.x1 > box.x && box.y1 > box.y) {
+        const bw0 = box.x1 - box.x, bh0 = box.y1 - box.y, tmp = document.createElement("canvas"); tmp.width = bw0; tmp.height = bh0;
+        const tg = tmp.getContext("2d")!; tg.filter = `blur(${blurPx.toFixed(2)}px)`; tg.drawImage(ink, box.x, box.y, bw0, bh0, 0, 0, bw0, bh0);
+        ic.clearRect(box.x, box.y, bw0, bh0); ic.drawImage(tmp, box.x, box.y);
+      }
       const bw = box.x1 - box.x, bh = box.y1 - box.y;
       if (bw > 0 && bh > 0) {
         const place: Placement = { cx: P.x, cy: P.y, sizePx: Math.max(w, h), rot: pose.rot, flip: false, bend: 0, opacity: 0.95, healed: false, ink: "original", strength: look.strength, depth: look.depth };
@@ -297,13 +346,14 @@ export function Simulator2D() {
               className={`absolute max-w-none origin-center transition-opacity duration-300 ${mode === "result" ? "opacity-100" : "pointer-events-none opacity-0"}`}
               style={{ width: fit.w * zoom.s, height: fit.h * zoom.s, left: (fit.w - fit.w * zoom.s) / 2 + zoom.x, top: (fit.h - fit.h * zoom.s) / 2 + zoom.y }}
             />
+            <canvas ref={warpCv} aria-hidden="true" className={`pointer-events-none absolute inset-0 h-full w-full ${mode === "result" ? "invisible" : ""}`} style={{ mixBlendMode: "multiply", opacity: 0.92 }} />
             {design && f > 0 && (
               <div
                 data-design
                 className={`absolute left-0 top-0 will-change-transform ${mode === "result" ? "invisible" : ""}`}
                 style={{ width: dW * f, height: dH * f, transform: `translate(${pose.x * f}px, ${pose.y * f}px) translate(-50%, -50%) rotate(${pose.rot}deg)` }}
               >
-                <canvas ref={designCv} className="pointer-events-none h-full w-full" style={{ mixBlendMode: "multiply", opacity: 0.9 }} />
+                <canvas ref={designCv} className="pointer-events-none h-full w-full opacity-0" />
                 {editing && (
                   <>
                     <span className="pointer-events-none absolute -inset-1 rounded-md border border-white/60 shadow-[0_0_0_1px_rgba(0,0,0,.25)]" />
@@ -495,37 +545,6 @@ function findLimb(probe: ImageData, pk: number, P: { x: number; y: number }, rot
 }
 
 /** Draws the design into `ink`, wrapped around the limb cylinder (exact per-pixel mapping, no seams). Returns the touched box. */
-/**
- * Wraps a design around a cylinder (an arm, a leg, the torso) seen from the front, exactly like the 3D body:
- * the middle stays true, the sides curve away and get narrower and lighter. Output keeps the input size,
- * so the editor preview and the applied result are the same picture. axis "v" = limb runs up/down the design.
- */
-function cylWrap(src: CanvasImageSource & { width: number; height: number }, bend: number, axis: "v" | "h" = "v") {
-  const W = Math.max(1, Math.round(src.width)), H = Math.max(1, Math.round(src.height));
-  const out = document.createElement("canvas"); out.width = W; out.height = H;
-  const g = out.getContext("2d")!;
-  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
-  const theta = Math.min(1.25, Math.max(0, bend) * 1.25); // half-angle of the visible arc
-  if (theta < 0.02) { g.drawImage(src, 0, 0, W, H); return out; }
-  const span = axis === "v" ? W : H;                       // the direction that wraps around the body
-  const R = span / (2 * Math.sin(theta)), L = 2 * R * theta; // radius and the arc length the design covers
-  const srcSpan = axis === "v" ? src.width : src.height;
-  const u = (x: number) => ((R * Math.asin(Math.max(-1, Math.min(1, (x - span / 2) / R))) / L) + 0.5) * srcSpan;
-  for (let i = 0; i < span; i++) {
-    const u0 = u(i), u1 = u(i + 1);
-    if (axis === "v") g.drawImage(src, u0, 0, Math.max(0.01, u1 - u0), src.height, i, 0, 1.02, H);
-    else g.drawImage(src, 0, u0, src.width, Math.max(0.01, u1 - u0), 0, i, W, 1.02);
-  }
-  // the far sides of the limb catch less light and the ink reads a little fainter there
-  const grad = axis === "v" ? g.createLinearGradient(0, 0, W, 0) : g.createLinearGradient(0, 0, 0, H);
-  for (let k = 0; k <= 10; k++) {
-    const x = (k / 10) * span, c = Math.cos(Math.asin(Math.max(-1, Math.min(1, (x - span / 2) / R))));
-    grad.addColorStop(k / 10, `rgba(0,0,0,${(0.55 + 0.45 * Math.sqrt(c)).toFixed(3)})`);
-  }
-  g.globalCompositeOperation = "destination-in"; g.fillStyle = grad; g.fillRect(0, 0, W, H);
-  return out;
-}
-
 /** Draws the design flat at its placed centre/size/rotation, with a hair of needle softness. Returns the touched box. */
 function placeFlat(ink: CanvasRenderingContext2D, design: CanvasImageSource & { width: number; height: number }, P: { x: number; y: number }, w: number, h: number, rot: number, blurPx: number) {
   const W = ink.canvas.width, H = ink.canvas.height;
