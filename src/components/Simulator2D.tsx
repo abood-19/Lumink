@@ -246,14 +246,10 @@ export function Simulator2D() {
       const ink = document.createElement("canvas"); ink.width = out.width; ink.height = out.height;
       const ic = ink.getContext("2d", { willReadFrequently: true })!;
       const P = { x: pose.x * k, y: pose.y * k }, w = dW * k, h = dH * k, rot = (pose.rot * Math.PI) / 180;
-      // where the bare skin is (clothing, hair and background will cover the ink)
-      const pk = H.probeK, half = Math.hypot(w, h) / 2;
-      const mask = skinMask(H.probe, pk, { x: (P.x - half) * pk, y: (P.y - half) * pk, x1: (P.x + half) * pk, y1: (P.y + half) * pk });
-      const maskData = mask ? mask.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, mask.width, mask.height) : null;
-      const limb = findLimb(H.probe, pk, P, rot, w, maskData);
+      // Exactly where and how it was placed in the editor: same centre, size and angle, no automatic
+      // bending or masking (those guessed the limb from the photo and could twist or cut the design).
       const ink2 = applyFills(prepareInk(designImg!, color, mobile ? 2600 : 4096), fills);
-      const box = wrapOnto(ic, ink2, P, w, h, rot, limb, (1 - look.sharp) * 1.1);
-      if (mask) { ic.save(); ic.globalCompositeOperation = "destination-in"; ic.imageSmoothingQuality = "high"; ic.drawImage(mask, 0, 0, ink.width, ink.height); ic.restore(); }
+      const box = placeFlat(ic, ink2, P, w, h, rot, (1 - look.sharp) * 1.1);
       const bw = box.x1 - box.x, bh = box.y1 - box.y;
       if (bw > 0 && bh > 0) {
         const place: Placement = { cx: P.x, cy: P.y, sizePx: Math.max(w, h), rot: pose.rot, flip: false, bend: 0, opacity: 0.95, healed: false, ink: "original", strength: look.strength, depth: look.depth };
@@ -492,6 +488,25 @@ function findLimb(probe: ImageData, pk: number, P: { x: number; y: number }, rot
 }
 
 /** Draws the design into `ink`, wrapped around the limb cylinder (exact per-pixel mapping, no seams). Returns the touched box. */
+/** Draws the design flat at its placed centre/size/rotation, with a hair of needle softness. Returns the touched box. */
+function placeFlat(ink: CanvasRenderingContext2D, design: CanvasImageSource & { width: number; height: number }, P: { x: number; y: number }, w: number, h: number, rot: number, blurPx: number) {
+  const W = ink.canvas.width, H = ink.canvas.height;
+  ink.save();
+  ink.translate(P.x, P.y);
+  ink.rotate(rot);
+  ink.imageSmoothingEnabled = true;
+  ink.imageSmoothingQuality = "high";
+  if (blurPx > 0.05) ink.filter = `blur(${blurPx.toFixed(2)}px)`;
+  ink.drawImage(design, -w / 2, -h / 2, w, h);
+  ink.restore();
+  const c = Math.abs(Math.cos(rot)), sn = Math.abs(Math.sin(rot));
+  const hw = (w * c + h * sn) / 2 + 3, hh = (w * sn + h * c) / 2 + 3;
+  return {
+    x: Math.max(0, Math.floor(P.x - hw)), y: Math.max(0, Math.floor(P.y - hh)),
+    x1: Math.min(W, Math.ceil(P.x + hw)), y1: Math.min(H, Math.ceil(P.y + hh)),
+  };
+}
+
 function wrapOnto(ink: CanvasRenderingContext2D, design: CanvasImageSource & { width: number; height: number }, P: { x: number; y: number }, w: number, h: number, rot: number, limb: Limb, blurPx: number) {
   const W = ink.canvas.width, H = ink.canvas.height;
   const dx = Math.cos(rot), dy = Math.sin(rot);
