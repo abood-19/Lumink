@@ -252,5 +252,9 @@
  "ink_look": "Siyoh sozlamalari",
  "ink_strength": "Rang kuchi",
  "ink_sharp": "Aniqlik",
- "ink_depth": "Chuqurlik (teri teksturasi)"
+ "ink_depth": "Chuqurlik (teri teksturasi)",
+ "ink_bend": "Tana egriligi",
+ "ink_axis": "Egilish yo‘nalishi",
+ "ink_axis_v": "Qo‘l / oyoq (bo‘ylab)",
+ "ink_axis_h": "Ko‘ndalang (qovurg‘a, bo‘yin)"
 }

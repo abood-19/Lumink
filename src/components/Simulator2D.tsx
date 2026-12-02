@@ -42,7 +42,7 @@ export function Simulator2D() {
   const [paint, setPaint] = useState<"whole" | "parts">("whole");
   const [fillColor, setFillColor] = useState<string>(INK_COLORS[2]);
   const [lettering, setLettering] = useState(false);
-  const [look, setLook] = useState({ strength: 0.7, sharp: 0.75, depth: 0.45 });
+  const [look, setLook] = useState({ strength: 0.7, sharp: 0.75, depth: 0.45, bend: 0.45, axis: "v" as "v" | "h" });
   // preview ink (light enough to move at 60 fps); the result is rebuilt at full resolution
   const design = useMemo(() => (designImg ? applyFills(prepareInk(designImg, color, 2048), fills) : null), [designImg, color, fills]);
   const [designId, setDesignId] = useState("tribal");
@@ -95,8 +95,9 @@ export function Simulator2D() {
   useEffect(() => {
     const cv = designCv.current; if (!cv || !design) return;
     cv.width = design.width; cv.height = design.height;
-    const g = cv.getContext("2d")!; g.clearRect(0, 0, cv.width, cv.height); g.drawImage(design, 0, 0);
-  }, [design, fit.w > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+    const g = cv.getContext("2d")!; g.clearRect(0, 0, cv.width, cv.height);
+    g.drawImage(cylWrap(design, look.bend, look.axis), 0, 0);
+  }, [design, fit.w > 0, look.bend, look.axis]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // fit the photo into the stage
   useEffect(() => {
@@ -249,7 +250,7 @@ export function Simulator2D() {
       // Exactly where and how it was placed in the editor: same centre, size and angle, no automatic
       // bending or masking (those guessed the limb from the photo and could twist or cut the design).
       const ink2 = applyFills(prepareInk(designImg!, color, mobile ? 2600 : 4096), fills);
-      const box = placeFlat(ic, ink2, P, w, h, rot, (1 - look.sharp) * 1.1);
+      const box = placeFlat(ic, cylWrap(ink2, look.bend, look.axis), P, w, h, rot, (1 - look.sharp) * 1.1);
       const bw = box.x1 - box.x, bh = box.y1 - box.y;
       if (bw > 0 && bh > 0) {
         const place: Placement = { cx: P.x, cy: P.y, sizePx: Math.max(w, h), rot: pose.rot, flip: false, bend: 0, opacity: 0.95, healed: false, ink: "original", strength: look.strength, depth: look.depth };
@@ -398,6 +399,12 @@ export function Simulator2D() {
         </section>
         <section className="flex flex-col gap-4 border-t border-white/10 pt-4">
           <p className="m-0 text-[13px] text-ash">{t.ink_look}</p>
+          <Range label={t.ink_bend} value={Math.round(look.bend * 100)} min={0} max={100} unit="%" onChange={(n) => setLook((l) => ({ ...l, bend: n / 100 }))} />
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/5 p-1" role="radiogroup" aria-label={t.ink_axis}>
+            {(["v", "h"] as const).map((a) => (
+              <button key={a} type="button" role="radio" aria-checked={look.axis === a} onClick={() => setLook((l) => ({ ...l, axis: a }))} className={`min-h-9 rounded-lg text-[13px] ${look.axis === a ? "bg-white font-semibold text-[#0a0b09]" : "text-mist"}`}>{a === "v" ? t.ink_axis_v : t.ink_axis_h}</button>
+            ))}
+          </div>
           <Range label={t.ink_strength} value={Math.round(look.strength * 100)} min={0} max={100} unit="%" onChange={(n) => setLook((l) => ({ ...l, strength: n / 100 }))} />
           <Range label={t.ink_sharp} value={Math.round(look.sharp * 100)} min={0} max={100} unit="%" onChange={(n) => setLook((l) => ({ ...l, sharp: n / 100 }))} />
           <Range label={t.ink_depth} value={Math.round(look.depth * 100)} min={0} max={100} unit="%" onChange={(n) => setLook((l) => ({ ...l, depth: n / 100 }))} />
@@ -488,6 +495,37 @@ function findLimb(probe: ImageData, pk: number, P: { x: number; y: number }, rot
 }
 
 /** Draws the design into `ink`, wrapped around the limb cylinder (exact per-pixel mapping, no seams). Returns the touched box. */
+/**
+ * Wraps a design around a cylinder (an arm, a leg, the torso) seen from the front, exactly like the 3D body:
+ * the middle stays true, the sides curve away and get narrower and lighter. Output keeps the input size,
+ * so the editor preview and the applied result are the same picture. axis "v" = limb runs up/down the design.
+ */
+function cylWrap(src: CanvasImageSource & { width: number; height: number }, bend: number, axis: "v" | "h" = "v") {
+  const W = Math.max(1, Math.round(src.width)), H = Math.max(1, Math.round(src.height));
+  const out = document.createElement("canvas"); out.width = W; out.height = H;
+  const g = out.getContext("2d")!;
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  const theta = Math.min(1.25, Math.max(0, bend) * 1.25); // half-angle of the visible arc
+  if (theta < 0.02) { g.drawImage(src, 0, 0, W, H); return out; }
+  const span = axis === "v" ? W : H;                       // the direction that wraps around the body
+  const R = span / (2 * Math.sin(theta)), L = 2 * R * theta; // radius and the arc length the design covers
+  const srcSpan = axis === "v" ? src.width : src.height;
+  const u = (x: number) => ((R * Math.asin(Math.max(-1, Math.min(1, (x - span / 2) / R))) / L) + 0.5) * srcSpan;
+  for (let i = 0; i < span; i++) {
+    const u0 = u(i), u1 = u(i + 1);
+    if (axis === "v") g.drawImage(src, u0, 0, Math.max(0.01, u1 - u0), src.height, i, 0, 1.02, H);
+    else g.drawImage(src, 0, u0, src.width, Math.max(0.01, u1 - u0), 0, i, W, 1.02);
+  }
+  // the far sides of the limb catch less light and the ink reads a little fainter there
+  const grad = axis === "v" ? g.createLinearGradient(0, 0, W, 0) : g.createLinearGradient(0, 0, 0, H);
+  for (let k = 0; k <= 10; k++) {
+    const x = (k / 10) * span, c = Math.cos(Math.asin(Math.max(-1, Math.min(1, (x - span / 2) / R))));
+    grad.addColorStop(k / 10, `rgba(0,0,0,${(0.55 + 0.45 * Math.sqrt(c)).toFixed(3)})`);
+  }
+  g.globalCompositeOperation = "destination-in"; g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  return out;
+}
+
 /** Draws the design flat at its placed centre/size/rotation, with a hair of needle softness. Returns the touched box. */
 function placeFlat(ink: CanvasRenderingContext2D, design: CanvasImageSource & { width: number; height: number }, P: { x: number; y: number }, w: number, h: number, rot: number, blurPx: number) {
   const W = ink.canvas.width, H = ink.canvas.height;

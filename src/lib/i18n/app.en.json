@@ -252,5 +252,9 @@
  "ink_look": "Ink look",
  "ink_strength": "Colour strength",
  "ink_sharp": "Sharpness",
- "ink_depth": "Depth (skin texture)"
+ "ink_depth": "Depth (skin texture)",
+ "ink_bend": "Body curve",
+ "ink_axis": "Curve direction",
+ "ink_axis_v": "Arm / leg (up-down)",
+ "ink_axis_h": "Across (ribs, neck)"
 }
